@@ -577,6 +577,14 @@ const	CommonDialogs = {
 																	reply.force_purge ? {disabled: 1} : {})}
 
 									</fieldset>
+									<fieldset>
+										<label>${__('Import delay:')}</label>
+
+										${App.FormFields.select_hash("import_delay_minutes",
+																	feed.import_delay_minutes ?? 0,
+																	reply.intervals.import_delay)}
+
+									</fieldset>
 								</section>
 							</div>
 							<div dojoType="dijit.layout.ContentPane" title="${__('Authentication')}">

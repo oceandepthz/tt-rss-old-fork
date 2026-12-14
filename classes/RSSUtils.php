@@ -459,6 +459,9 @@ class RSSUtils {
 			Debug::log("feed data has not been modified by a plugin.", Debug::LOG_VERBOSE);
 		}
 
+		$import_delay_minutes = max(0, (int)($feed_obj->import_delay_minutes ?? 0));
+		$has_pending_delay = $import_delay_minutes > 0 && FeedDelayHelper::has_pending_items((int)$feed);
+
 		// try cache
 		if (!$feed_data &&
 			$cache->exists($cache_filename) &&
@@ -491,6 +494,11 @@ class RSSUtils {
 				$force_refetch = true;
 			} else {
 				Debug::log("stored last modified for conditional request: {$feed_obj->last_modified}", Debug::LOG_VERBOSE);
+			}
+
+			if ($has_pending_delay && !$cache->exists($cache_filename)) {
+				Debug::log("feed has pending delayed articles without local cache, forcing refetch", Debug::LOG_VERBOSE);
+				$force_refetch = true;
 			}
 
 			Debug::log("fetching {$feed_obj->feed_url} (force_refetch: $force_refetch)...", Debug::LOG_VERBOSE);
@@ -530,18 +538,29 @@ class RSSUtils {
 
 			// If-Modified-Since
 			if (UrlHelper::$fetch_last_error_code == 304) {
-				Debug::log("source claims data not modified (304), nothing to do.", Debug::LOG_VERBOSE);
-				$error_message = "";
+				// 遅延保留中の記事が残っている場合、304 でもローカルキャッシュを再評価して取りこぼしを防ぐ
+				if ($has_pending_delay && $cache->exists($cache_filename)) {
+					$cached_feed_data = trim((string)$cache->get($cache_filename));
+					if ($cached_feed_data !== '') {
+						Debug::log("source claims data not modified (304), re-evaluating cached feed for pending delayed articles.", Debug::LOG_VERBOSE);
+						$feed_data = $cached_feed_data;
+					}
+				}
 
-				$now = Db::NOW();
+				if (!$feed_data) {
+					Debug::log("source claims data not modified (304), nothing to do.", Debug::LOG_VERBOSE);
+					$error_message = "";
 
-				$feed_obj->set([
-					'last_error' => '',
-					'last_successful_update' => $now,
-					'last_updated' => $now,
-				]);
+					$now = Db::NOW();
 
-				$feed_obj->save();
+					$feed_obj->set([
+						'last_error' => '',
+						'last_successful_update' => $now,
+						'last_updated' => $now,
+					]);
+
+					$feed_obj->save();
+				}
 
 			} else if (UrlHelper::$fetch_last_error_code == 429) {
 
@@ -572,7 +591,9 @@ class RSSUtils {
 				$feed_obj->save();
 			}
 
-			return $error_message == "";
+			if (!$feed_data) {
+				return $error_message == "";
+			}
 		}
 
 		Debug::log("running HOOK_FEED_FETCHED handlers...", Debug::LOG_VERBOSE);
@@ -789,6 +810,13 @@ class RSSUtils {
 				$sth->execute([$entry_guid, $entry_guid_hashed, $entry_guid_hashed_compat]);
 
 				if ($row = $sth->fetch()) {
+					if ($import_delay_minutes > 0) {
+						FeedDelayHelper::clear_pending_item(
+							(int)$feed,
+							FeedDelayHelper::build_item_key($entry_link, $entry_guid_hashed)
+						);
+					}
+
 					$base_entry_id = $row["id"];
 					$entry_stored_hash = $row["content_hash"];
 					$article_labels = Article::_get_labels($base_entry_id, $feed_obj->owner_uid);
@@ -806,6 +834,13 @@ class RSSUtils {
 					);
 
 					if ($dup_entry !== null) {
+						if ($import_delay_minutes > 0) {
+							FeedDelayHelper::clear_pending_item(
+								(int)$feed,
+								FeedDelayHelper::build_item_key($entry_link, $entry_guid_hashed)
+							);
+						}
+
 						Debug::log(
 							"duplicate normalized link found in another feed [existing RID: {$dup_entry['id']}, existing feed: {$dup_entry['feed_id']}, link: $entry_link], updating date_updated and skipping.",
 							Debug::LOG_VERBOSE
@@ -827,6 +862,26 @@ class RSSUtils {
 							'existing_link' => $dup_entry['link'],
 						]);
 						continue;
+					}
+
+					// ローカルパッチ (af_feedmod#1391): 取り込み遅延が設定されたフィードでは、
+					// 初回観測から指定分数が経過するまで HOOK_ARTICLE_FILTER・DB 登録を保留する。
+					if ($import_delay_minutes > 0) {
+						$delay_key = FeedDelayHelper::build_item_key($entry_link, $entry_guid_hashed);
+						if (FeedDelayHelper::evaluate_item(
+							(int)$feed,
+							$delay_key,
+							$import_delay_minutes,
+							null,
+							null,
+							['link' => $entry_link, 'title' => $entry_title]
+						)) {
+							Debug::log(
+								"article delayed ({$import_delay_minutes} min) for feed {$feed} [link: $entry_link], skipping for now.",
+								Debug::LOG_VERBOSE
+							);
+							continue;
+						}
 					}
 
 					$base_entry_id = false;
@@ -1326,6 +1381,10 @@ class RSSUtils {
 				$pdo->commit();
 
 				Debug::log("article processed.", Debug::LOG_VERBOSE);
+			}
+
+			if ($import_delay_minutes > 0) {
+				FeedDelayHelper::prune_expired((int)$feed);
 			}
 
 			Debug::log(Debug::SEPARATOR, Debug::LOG_VERBOSE);

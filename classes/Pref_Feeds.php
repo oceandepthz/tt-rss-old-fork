@@ -530,6 +530,7 @@ class Pref_Feeds extends Handler_Protected {
 
 			$row["icon"] = Feeds::_get_icon($feed_id);
 			$row["auth_pass"] = Feeds::decrypt_feed_pass($row["auth_pass"]);
+			$row["import_delay_minutes"] = (int)($row["import_delay_minutes"] ?? 0);
 
 			$local_update_intervals = $update_intervals;
 			$local_update_intervals[0] .= sprintf(" (%s)", $update_intervals[Prefs::get(Prefs::DEFAULT_UPDATE_INTERVAL, $_SESSION['uid'])]);
@@ -561,6 +562,7 @@ class Pref_Feeds extends Handler_Protected {
 				"intervals" => [
 					"update" => $local_update_intervals,
 					"purge" => $local_purge_intervals,
+					"import_delay" => FeedDelayHelper::get_delay_options(),
 				],
 				"user" => [
 					"access_level" => $user->access_level
@@ -645,6 +647,12 @@ class Pref_Feeds extends Handler_Protected {
 							<?= $this->_batch_toggle_checkbox("purge_interval") ?>
 						</fieldset>
 					<?php } ?>
+
+					<fieldset>
+						<label><?= __('Import delay:') ?></label>
+						<?= \Controls\select_hash("import_delay_minutes", "", FeedDelayHelper::get_delay_options(), ["disabled" => 1]) ?>
+						<?= $this->_batch_toggle_checkbox("import_delay_minutes") ?>
+					</fieldset>
 				</section>
 			</div>
 			<div dojoType="dijit.layout.ContentPane" title="<?= __('Authentication') ?>">
@@ -700,6 +708,7 @@ class Pref_Feeds extends Handler_Protected {
 		$site_url = clean($_POST["site_url"] ?? "");
 		$upd_intl = (int) clean($_POST["update_interval"] ?? 0);
 		$purge_intl = (int) clean($_POST["purge_interval"] ?? 0);
+		$import_delay = FeedDelayHelper::sanitize_delay_minutes((int) clean($_POST["import_delay_minutes"] ?? 0));
 		$feed_id = (int) clean($_POST["id"] ?? 0); /* editSave */
 		$feed_ids = self::_param_to_int_array($_POST['ids'] ?? ''); /* batchEditSave */
 		$cat_id = (int) clean($_POST["cat_id"] ?? 0);
@@ -739,6 +748,7 @@ class Pref_Feeds extends Handler_Protected {
 				$feed->site_url = 						$site_url;
 				$feed->update_interval =				$upd_intl;
 				$feed->purge_interval =					$purge_intl;
+				$feed->import_delay_minutes =			$import_delay;
 				$feed->auth_login = 						$auth_login;
 				$feed->auth_pass = 						$auth_pass;
 				$feed->private = 							(int)$private;
@@ -784,6 +794,11 @@ class Pref_Feeds extends Handler_Protected {
 					case "purge_interval":
 						$qpart = "purge_interval = ?";
 						$qparams = [$purge_intl];
+						break;
+
+					case "import_delay_minutes":
+						$qpart = "import_delay_minutes = ?";
+						$qparams = [$import_delay];
 						break;
 
 					case "auth_login":
